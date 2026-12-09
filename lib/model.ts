@@ -26,14 +26,20 @@
 //                  iteratively reweighted least squares — a fixed start, a fixed
 //                  iteration count, no randomness. It replaces the hand-set odds
 //                  formula: held-out it scores Brier ~0.21 and AUC ~0.70 where
-//                  the hand formula scored Brier 0.24 and AUC 0.54. A category
-//                  token-share feature was tested and scored better held-out
-//                  (Brier ~0.18, AUC ~0.79), but it was left out on purpose:
-//                  it lets a category's base rate crush the biggest protocols
-//                  (Risk Curators record a token only 13% of the time, so the
-//                  $2.75B Steakhouse fell to 26% odds), and the board's ranking
-//                  should follow a protocol's own size, growth and age, not its
-//                  category's base rate.
+//                  the hand formula scored Brier 0.24 and AUC 0.54. A fourth
+//                  feature, the protocol's category token share, is added with
+//                  two guards, because the raw share crushes the biggest
+//                  protocols (Risk Curators record a token only 13% of the time,
+//                  so the $2.75B Steakhouse fell to 14% odds with the raw share):
+//                  each category's share is first shrunk toward the global token
+//                  rate with prior weight 10, so a one-protocol category cannot
+//                  set its own rate, and the share term's contribution to the
+//                  logit is then capped at +/-0.9 units, so no category's base
+//                  rate can move any protocol's odds by more than that. With
+//                  both guards the held-out Brier improves to ~0.19 and the AUC
+//                  to ~0.75, and Steakhouse keeps 38% odds — the ranking still
+//                  follows a protocol's own size, growth and age, with its
+//                  category's record as a bounded second opinion.
 //   implied      = round(if-launches x launch odds)
 //   P25 / P75    = 10 ^ (curve + category adjustment + the fitted residuals'
 //                  25th / 75th percentile) x odds; P05 / P95 the same with the
@@ -103,6 +109,24 @@ export interface ModelConstants {
   capital_apr: number;
   farm_threshold: number;
   marginal_threshold: number;
+  /**
+   * How the category token-share feature enters the launch-odds regression:
+   * 'none' leaves it out (radar-logit-3); 'raw' adds the category's token
+   * share as a fourth feature; 'winsor' clamps the share to [share_lo,
+   * share_hi] first; 'shrink' pulls each category's share toward the global
+   * token rate with prior weight share_prior; 'caplogit' fits the raw share
+   * but caps that term's contribution to the logit at +/-share_logit_cap, so
+   * no category's base rate can move any protocol's odds by more than that;
+   * 'capdown' caps only the downside: a low base rate may cost a protocol
+   * at most share_logit_cap logit units, while a high base rate is uncapped;
+   * 'shrinkcap' shrinks the share toward the global rate AND caps the term
+   * symmetrically; 'shrinkdown' shrinks it and caps only the downside.
+   */
+  share_mode: 'none' | 'raw' | 'winsor' | 'caplogit' | 'shrink' | 'capdown' | 'shrinkcap' | 'shrinkdown';
+  share_lo: number;
+  share_hi: number;
+  share_logit_cap: number;
+  share_prior: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -116,10 +140,15 @@ export const MODEL: ModelConstants = {
   capital_apr: 0.05,
   farm_threshold: 50,
   marginal_threshold: 15,
+  share_mode: 'shrinkcap',
+  share_lo: 0.15,
+  share_hi: 0.85,
+  share_logit_cap: 0.9,
+  share_prior: 10,
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-logit-3';
+export const MODEL_VERSION = 'radar-logit-4';
 
 /** How many non-watchlist rankable protocols the board carries, by TVL. */
 export const EARLY_ROWS = 200;
@@ -360,7 +389,7 @@ export function curveLogValue(p: SnapshotProtocol, fit: SizeFit): number {
 export interface OddsFit {
   /** Intercept of the standardised regression. */
   intercept: number;
-  /** Coefficients for [logTvl, ageY, growth], standardised. */
+  /** Coefficients for [logTvl, ageY, growth] plus the category-share feature when enabled, standardised. */
   coefs: number[];
   /** Standardisation means per feature, in the same order. */
   mean: number[];
@@ -372,13 +401,47 @@ export interface OddsFit {
   fit_n: number;
   /** Median no-token age in days of the fit set, for protocols with no listing date. */
   medAgeDays: number;
+  /** Per-category token share in the fit set: {n, share}; the share feature is computed from this, never from a test protocol. */
+  shareByCat: Map<string, { n: number; share: number }>;
 }
 
-/** The three features of one protocol, in the regression's order: log10(TVL), no-token age in years, 7-day growth. */
-function oddsFeatures(p: SnapshotProtocol, asOf: string, medAgeDays: number): number[] {
+/** A category's token share, transformed the way the model says: raw, winsorised, shrunk toward the global rate, or raw for the logit cap. */
+function categoryShare(
+  p: SnapshotProtocol,
+  shareByCat: Map<string, { n: number; share: number }>,
+  globalShare: number,
+  model: ModelConstants,
+): number {
+  const entry = shareByCat.get(p.category ?? 'Uncategorised');
+  const raw = entry === undefined ? globalShare : entry.share;
+  switch (model.share_mode) {
+    case 'winsor':
+      return clamp(raw, model.share_lo, model.share_hi);
+    case 'shrink':
+    case 'shrinkcap':
+    case 'shrinkdown': {
+      const n = entry === undefined ? 0 : entry.n;
+      return (n * raw + model.share_prior * globalShare) / (n + model.share_prior);
+    }
+    default:
+      return raw;
+  }
+}
+
+/** The features of one protocol, in the regression's order: log10(TVL), no-token age in years, 7-day growth, and the category token-share feature when enabled. */
+function oddsFeatures(
+  p: SnapshotProtocol,
+  asOf: string,
+  medAgeDays: number,
+  shareByCat: Map<string, { n: number; share: number }>,
+  globalShare: number,
+  model: ModelConstants,
+): number[] {
   const ageD = ageDays(asOf, p.listed_at);
   const ageY = clamp((ageD === null ? medAgeDays : ageD) / 365, 0, 5);
-  return [Math.log10(Math.max(1, p.tvl_usd)), ageY, clamp(finite(p.change_7d, 0), -40, 40) / 40];
+  const base = [Math.log10(Math.max(1, p.tvl_usd)), ageY, clamp(finite(p.change_7d, 0), -40, 40) / 40];
+  if (model.share_mode === 'none') return base;
+  return [...base, categoryShare(p, shareByCat, globalShare, model)];
 }
 
 /** Solve a small linear system by Gaussian elimination with partial pivoting. */
@@ -409,15 +472,25 @@ function solveLinear(A: number[][], b: number[]): number[] {
 export function fitOddsModel(rows: SnapshotProtocol[], asOf: string, model: ModelConstants = MODEL): OddsFit {
   let tokenN = 0;
   const ages: number[] = [];
+  const shareCounts = new Map<string, { n: number; token: number }>();
   for (const p of rows) {
     if (!isPreToken(p)) tokenN++;
     const a = ageDays(asOf, p.listed_at);
     if (a !== null) ages.push(a);
+    const key = p.category ?? 'Uncategorised';
+    const c = shareCounts.get(key) ?? { n: 0, token: 0 };
+    c.n++;
+    if (!isPreToken(p)) c.token++;
+    shareCounts.set(key, c);
   }
   const globalShare = rows.length === 0 ? 0.5 : tokenN / rows.length;
   const medAgeDays = median(ages) ?? 365;
-  const raw = rows.map((p) => oddsFeatures(p, asOf, medAgeDays));
-  const d = 3;
+  const shareByCat = new Map<string, { n: number; share: number }>();
+  for (const [key, c] of [...shareCounts.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+    shareByCat.set(key, { n: c.n, share: c.n === 0 ? globalShare : c.token / c.n });
+  }
+  const raw = rows.map((p) => oddsFeatures(p, asOf, medAgeDays, shareByCat, globalShare, model));
+  const d = model.share_mode === 'none' ? 3 : 4;
   const mean = new Array<number>(d).fill(0);
   const sd = new Array<number>(d).fill(0);
   for (let j = 0; j < d; j++) {
@@ -453,14 +526,27 @@ export function fitOddsModel(rows: SnapshotProtocol[], asOf: string, model: Mode
     }
     if (maxD < 1e-8) break;
   }
-  return { intercept: beta[0]!, coefs: beta.slice(1), mean, sd, globalShare, fit_n: rows.length, medAgeDays };
+  return { intercept: beta[0]!, coefs: beta.slice(1), mean, sd, globalShare, fit_n: rows.length, medAgeDays, shareByCat };
 }
 
-/** One protocol's launch odds from a fitted regression. */
+/**
+ * One protocol's launch odds from a fitted regression. In 'caplogit' mode the
+ * category-share term's contribution to the logit is clipped to
+ * +/-share_logit_cap at prediction time; in 'capdown' mode only its downside
+ * is clipped (a low base rate may cost at most share_logit_cap logit units).
+ * The cap is a deployment guardrail on the fitted predictor, and validation
+ * measures exactly that capped predictor.
+ */
 export function oddsFor(p: SnapshotProtocol, fit: OddsFit, asOf: string, model: ModelConstants = MODEL): number {
-  const f = oddsFeatures(p, asOf, fit.medAgeDays);
+  const f = oddsFeatures(p, asOf, fit.medAgeDays, fit.shareByCat, fit.globalShare, model);
   let z = fit.intercept;
-  for (let j = 0; j < 3; j++) z += fit.coefs[j]! * ((f[j]! - fit.mean[j]!) / fit.sd[j]!);
+  for (let j = 0; j < fit.coefs.length; j++) {
+    const term = fit.coefs[j]! * ((f[j]! - fit.mean[j]!) / fit.sd[j]!);
+    const last = j === fit.coefs.length - 1;
+    if (last && (model.share_mode === 'caplogit' || model.share_mode === 'shrinkcap')) z += clamp(term, -model.share_logit_cap, model.share_logit_cap);
+    else if (last && (model.share_mode === 'capdown' || model.share_mode === 'shrinkdown')) z += Math.max(term, -model.share_logit_cap);
+    else z += term;
+  }
   return clamp(1 / (1 + Math.exp(-clamp(z, -30, 30))), 0.01, 0.99);
 }
 
@@ -1098,7 +1184,10 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     odds: {
       intercept: round4(oddsFit.intercept),
       coefs: oddsFit.coefs.map((c) => round4(c)),
-      feature_names: ['log10(TVL)', 'no-token age (years)', '7-day growth'],
+      feature_names:
+        model.share_mode === 'none'
+          ? ['log10(TVL)', 'no-token age (years)', '7-day growth']
+          : ['log10(TVL)', 'no-token age (years)', '7-day growth', 'category token share'],
       fit_n: oddsFit.fit_n,
       global_share: round4(oddsFit.globalShare),
     },
