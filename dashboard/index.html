@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="mark">◉</div>
+    <div>
+      <h1>Token Launch Radar</h1>
+      <p class="sub">Which pre-token protocol is worth farming next — and what to do about it</p>
+    </div>
+  </div>
+  <div class="asof" id="asof"></div>
+</header>
+
+<section class="kpis" id="kpis" aria-label="Headline figures"></section>
+
+<nav class="tabs" id="tabs" aria-label="Views">
+  <button data-view="board" class="active">Board</button>
+  <button data-view="farm">Farm now</button>
+  <button data-view="model">Model &amp; validation</button>
+  <button data-view="live">Live tokens</button>
+</nav>
+
+<main id="view"></main>
+
+<footer class="foot">
+  <p id="integrity"></p>
+  <p class="note">Implied value is this radar's own claim from the sealed snapshot: the size curve
+  fitted to the priced protocols' market caps, read at the protocol's TVL, × launch odds. It is not a prediction that a token
+  will launch, and never make.fun's claim. A protocol is listed as recording no token
+  because its DefiLlama record carries none — that record is not proof it has none.</p>
+  <p class="note">Farm plans are research, not financial advice. Never pay to claim an airdrop;
+  claim only from links the protocol itself publishes.</p>
+</footer>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
