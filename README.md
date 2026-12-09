@@ -26,19 +26,46 @@ name is special-cased; the same functions score every row.
   lift a whole category.
 - **If it launches** = 10 ^ (curve + category adjustment) at the protocol's TVL.
   P25–P75 shifts the curve by the fitted residuals' 25th/75th percentile.
-- **Launch odds** = 0.35 + 0.50 × (0.45 × size + 0.30 × growth + 0.25 × age),
-  where size is log10(TVL) scaled from $5M to $2.75B, growth is the 7-day TVL
-  change clamped to ±40%, and age is days since first listing scaled to 3 years.
-  The odds range is centred near the snapshot's own token share: 416 of its 758
-  protocols record a token (55%).
+- **Launch odds** = a logistic regression on three features — log10(TVL), no-token
+  age in years, and 7-day growth clamped to ±40% — fitted to which of the snapshot's
+  758 protocols record a token (416 do, 55%). Features are standardised, coefficients
+  carry an L2 penalty (λ = 1), and the fit is iteratively reweighted least squares.
+  On the full snapshot the intercept is +0.23 and the standardised coefficients are
+  log10(TVL) +0.07, age +0.70, growth −0.14: age carries most of the signal — a
+  protocol that has been around for years without a token is, in this snapshot,
+  the one most likely to record one next. A category token-share feature was tested
+  and scored better held-out, but left out: it lets a category's base rate crush the
+  biggest protocols — Risk Curators record a token only 13% of the time, so the
+  $2.75B Steakhouse fell to 26% odds — and the ranking should follow a protocol's own
+  size, growth and age.
 - **Implied value** = if-it-launches × launch odds.
+- **Rank ranges** — each row's # range is the 5th–95th percentile of its rank over 40
+  bootstrap replicates (seeded): each replicate resamples the priced protocols,
+  refits the size curve, and re-ranks the board with the odds held at the full fit.
+  Each detail view also shows what would move that rank: how much its implied value
+  moves if its TVL doubles, its odds rise 10 points, the category lift is removed,
+  or it ages one more year.
 
 ## Validation (held out, printed on the cover)
 
-Priced protocols are split by slug order — every 5th held out as the test set —
-and the size curve is fitted on the training set only. The cover reports the
-out-of-sample miss factor, the Brier score of the launch odds, and the P25–P75
-range coverage. Run the program to see the numbers for this snapshot.
+Protocols are split by slug order — every 5th held out as the test set — and the
+size curve and the launch odds are fitted on the training set only. For the sealed
+snapshot (train 607, test 151):
+
+- **Miss factor 2.51×** out-of-sample (median factor by which predicted market cap
+  misses the real one); **3.46× mean over the five slug-offset splits** — the
+  headline split is the luckier one, and both numbers are printed on the cover.
+- **Brier score 0.217** for the launch odds, both outcomes on the whole test set;
+  **AUC 0.67**; Brier on launchers only 0.176.
+- **P25–P75 coverage 52%** (13 of 25 priced test protocols in range);
+  **P05–P95 coverage 92%**.
+
+The single Huber size curve was kept because it beat the alternatives held-out:
+a quadratic log-log fit, per-category curves, Theil–Sen and trimmed OLS all missed
+by more across five splits. The hand-set odds formula of v1 scored Brier 0.239 /
+AUC 0.54 on the same split; the logistic model improves both, but the targets of
+miss ≤2.2× and Brier ≤0.17 were not reached — the snapshot's priced set is small
+(119 protocols) and noisy, and no honest re-fit of it got there.
 
 ## Farm plans
 
