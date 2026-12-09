@@ -180,7 +180,7 @@
     var el = document.getElementById('view');
     el.innerHTML =
       '<h2>Board — pre-token protocols by implied value</h2>' +
-      '<p class="lede">Ranked by <b>implied value = the size curve’s value at the protocol’s TVL × launch odds</b>, where the odds come from a logistic regression fitted to the snapshot’s own token record (TVL, no-token age, 7-day growth). ' +
+      '<p class="lede">Ranked by <b>implied value = the size curve’s value at the protocol’s TVL × launch odds</b>, where the odds come from a logistic regression fitted to the snapshot’s own token record (TVL, no-token age, 7-day growth, capped category token share). ' +
       'The # column shows the bootstrap rank range: #3–7 means the row ranks between 3rd and 7th in 90% of refits. ' +
       'Click a row for its detail, peers and farm plan. Implied values are this radar’s own claim, not a prediction a token will launch.</p>' +
       toolbarHtml(categories(), true) +
@@ -247,7 +247,7 @@
       '<div class="stats">' +
       '<div class="stat"><div class="k">Implied value</div><div class="v">' + money(r.implied_value_usd) + '</div><div class="d">P25–P75: ' + money(r.implied_p25_usd) + ' – ' + money(r.implied_p75_usd) + '<br>90% range: ' + money(r.implied_p05_usd) + ' – ' + money(r.implied_p95_usd) + '</div></div>' +
       '<div class="stat"><div class="k">If it launches</div><div class="v">' + money(r.if_launches_usd) + '</div><div class="d">size curve at this TVL · ' + r.peer_ratio.toFixed(2) + '× TVL</div></div>' +
-      '<div class="stat"><div class="k">Launch odds</div><div class="v">' + (r.launch_odds * 100).toFixed(0) + '%</div><div class="d">logistic model on TVL, age, growth — see Model</div></div>' +
+      '<div class="stat"><div class="k">Launch odds</div><div class="v">' + (r.launch_odds * 100).toFixed(0) + '%</div><div class="d">logistic model on TVL, age, growth, capped category share — see Model</div></div>' +
       '<div class="stat"><div class="k">Farm verdict</div><div class="v">' + money(r.net_usd) + ' net</div><div class="d">$' + r.net_per_hour_usd.toFixed(0) + ' per hour over ~' + r.est_hours + 'h · fees ' + money(r.est_fees_usd) + '</div></div>' +
       '</div>' +
       '<h3>How the value is built</h3>' +
@@ -259,7 +259,7 @@
           ' (shrunk, prior weight ' + R.model.shrink_prior + ', capped at ±' + R.model.adj_cap + ' log10 units — a factor of 2)'
         : ', with no priced ' + esc(r.category || 'Uncategorised') + ' protocol to adjust from') +
       '; the P25–P75 range is ' + r.peer_p25.toFixed(2) + '–' + r.peer_p75.toFixed(2) + '× TVL.<br>' +
-      '× launch odds <code>' + (r.launch_odds * 100).toFixed(0) + '%</code> from a logistic regression on log10(TVL), no-token age and 7-day growth, fitted to which of the snapshot’s 758 protocols record a token (coefficients in the Model tab) = implied value <code>' + money(r.implied_value_usd) + '</code> ' +
+      '× launch odds <code>' + (r.launch_odds * 100).toFixed(0) + '%</code> from a logistic regression on log10(TVL), no-token age, 7-day growth and the category token share (shrunk toward the global rate, prior weight ' + R.model.share_prior + ', and its logit contribution capped at ±' + R.model.share_logit_cap + '), fitted to which of the snapshot’s 758 protocols record a token (coefficients in the Model tab) = implied value <code>' + money(r.implied_value_usd) + '</code> ' +
       '(P25–P75: ' + money(r.implied_p25_usd) + ' – ' + money(r.implied_p75_usd) + '; 90% range: ' + money(r.implied_p05_usd) + ' – ' + money(r.implied_p95_usd) + ').</div>' +
       '<h3>What would move this rank — the bootstrap range is #' + r.rank_lo + '–' + r.rank_hi + '</h3>' +
       '<div class="formula">Re-scoring this protocol with one input changed moves its implied value by: ' +
@@ -283,6 +283,9 @@
   function renderModel() {
     var el = document.getElementById('view');
     var m = R.model, v = R.validation, ig = R.integrity;
+    var steak = null;
+    for (var i = 0; i < R.rows.length; i++) { if (R.rows[i].slug === 'steakhouse-financial') { steak = R.rows[i]; break; } }
+    var steakOdds = steak ? Math.round(steak.launch_odds * 100) : 0;
     el.innerHTML =
       '<h2>Model &amp; validation — every number on the cover, earned</h2>' +
       '<p class="lede">The model uses only the snapshot’s own figures. No protocol name is special-cased; ' +
@@ -302,11 +305,16 @@
       '25th/75th percentile (' + R.curve.resid_q25.toFixed(2) + ' / +' + R.curve.resid_q75.toFixed(2) + ' in log10).</p>' +
       '<p><b>Launch odds = a logistic regression, not a hand-set formula.</b> The outcome is whether a protocol records a token — ' +
       (ig.priced + ig.token_no_mcap) + ' of the snapshot’s ' + ig.total + ' protocols do (' + Math.round(((ig.priced + ig.token_no_mcap) / ig.total) * 100) + '%) — ' +
-      'and the features are exactly the three the task names: log10(TVL), no-token age in years, and 7-day growth (clamped to ±40%). ' +
+      'and the features are log10(TVL), no-token age in years, 7-day growth (clamped to ±40%), and the protocol’s category token share. ' +
+      'The share is shrunk toward the global token rate (prior weight ' + m.share_prior + '), so a one-protocol category cannot set its own rate, ' +
+      'and the share term’s contribution to the logit is capped at ±' + m.share_logit_cap + ' units. The cap matters: the raw share would let a category’s ' +
+      'base rate crush the biggest protocols — Risk Curators record a token only 13% of the time, so the $2.75B Steakhouse fell to 14% odds with the raw ' +
+      'share, and to 26% in an earlier uncapped six-feature fit. With the shrinkage and the cap it keeps ' + steakOdds + '% odds, so the ranking still follows ' +
+      'a protocol’s own size, growth and age, with its category’s record as a bounded second opinion. ' +
       'Features are standardised, coefficients carry an L2 penalty (λ = ' + m.odds_lambda + '), and the fit is iteratively reweighted least squares. ' +
       'Fitted on the whole snapshot the intercept is ' + R.odds.intercept.toFixed(2) + ' and the standardised coefficients are ' +
       R.odds.feature_names.map(function (n, i) { return n + ' ' + (R.odds.coefs[i] >= 0 ? '+' : '') + R.odds.coefs[i].toFixed(2); }).join(', ') + '. ' +
-      'A category token-share feature was tested and scored better held-out (Brier ~0.18, AUC ~0.79), but it was left out: it lets a category’s base rate crush the biggest protocols — Risk Curators record a token only 13% of the time, so the $2.75B Steakhouse fell to 26% odds — and the ranking should follow a protocol’s own size, growth and age.</p>' +
+      'Held-out, this capped model scores Brier ' + v.brier.toFixed(3) + ' and AUC ' + v.auc.toFixed(3) + ', against Brier 0.217 and AUC 0.672 for the three-feature model without the share.</p>' +
       '<p><b>Implied value = if-it-launches × launch odds.</b></p>' +
       '<p><b>Rank ranges.</b> Each row’s # range is the 5th–95th percentile of its rank over ' + m.odds_bootstraps + ' bootstrap replicates: each replicate resamples the priced protocols, refits the size curve, and re-ranks the board with the odds held at the full fit. The seed is fixed, so the program is still byte-deterministic.</p>' +
       '<p><b>Farm verdict.</b> Expected gross = implied × ' + (m.farmer_share * 100).toFixed(3) + '% farmer share. ' +
